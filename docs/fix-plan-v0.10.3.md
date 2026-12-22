@@ -1,8 +1,8 @@
 # Fix plan — v0.10.3 (exam isolation + Linux tray + release pipeline)
 
-> Status: executed and verified. Release: `v0.10.3` (previous `v0.10.2`).
-> This document records the investigation, the plan, and the evidence collected
-> for each item.
+> Status: executed and verified. Release: [`v0.10.3`](https://github.com/docg1701/dicom-watch/releases/tag/v0.10.3)
+> (previous `v0.10.2`). This document records the investigation, the plan, and
+> the evidence collected for each item.
 
 ## 1. Reported bugs
 
@@ -171,31 +171,54 @@ Status values are filled from actual command output during execution.
       `Activate` restores the window.
 - [x] Missing watcher: app starts, clear diagnostic, no crash; late watcher is
       registered automatically.
-- [ ] Windows branch still compiles (cross-build) and tray code unchanged.
+- [x] Windows branch still compiles (cross-build) and tray code unchanged.
+      (`cargo check` + `cargo clippy` for `x86_64-pc-windows-gnu`, full release
+      build, `.rsrc` section embedded.)
 
 ### P3 — CI/release
 
 - [x] YAML and shell syntax validation; simulated release-notes generation
       for `v0.10.3` (`PREV_TAG=v0.10.2`), matching and mismatching version.
-- [ ] PR `check` run succeeds on GitHub (previously impossible).
-- [ ] Post-merge `master` push `check` run succeeds.
-- [ ] Tag `v0.10.3` run creates release; title/body/changelog correct.
-- [ ] Linux zip contains binary, `install.sh`, `uninstall.sh`, `icon.png`,
+- [x] PR `check` run succeeds on GitHub (previously impossible).
+      Runs [51057392889](https://github.com/docg1701/dicom-watch/actions/runs/51057392889)
+      and [51060171652](https://github.com/docg1701/dicom-watch/actions/runs/51060171652):
+      `event=pull_request`, `check=success`, `release=skipped`.
+- [x] Post-merge `master` push `check` run succeeds
+      ([51060952693](https://github.com/docg1701/dicom-watch/actions/runs/51060952693)).
+- [x] Tag `v0.10.3` run creates release; title/body/changelog correct
+      ([51061050877](https://github.com/docg1701/dicom-watch/actions/runs/51061050877):
+      `check=success`, `release=success`; version guard and release notes ran).
+      Release: `v0.10.3: fix: isolate exam folders and fix Linux tray + CI
+      release (0.10.2 -> 0.10.3) (#5)`; body has `### Fixed` + Full Changelog.
+- [x] Linux zip contains binary, `install.sh`, `uninstall.sh`, `icon.png`,
       `LICENSE-Obsidian-icon.txt`, `config.toml.example`, `alarm.wav`,
       `delete.wav`.
-- [ ] Windows zip contains exe with `.rsrc` icon section, example config,
+- [x] Windows zip contains exe with `.rsrc` icon section, example config,
       license, and both sounds.
-- [ ] Released Linux binary from the GitHub asset smoke-tested in Debian 13
-      with tray enabled and fake watcher.
+- [x] Released Linux binary from the GitHub asset smoke-tested in Debian 13
+      with tray enabled and fake watcher (no `libayatana-appindicator3`).
 
 ## 5. Residual risks / notes
 
 - The sandbox is Debian 13 with LXQt on X11, so GNOME Shell 48 itself cannot
   be launched; GNOME compatibility is verified against Debian's packaged
-  extension source (v59-4, `shell-version` includes 48) and a protocol-level
-  watcher harness. The SNI/D-Bus code path does not touch X11/Wayland APIs, so
-  it is display-server agnostic; the iced/winit Wayland feature still compiles.
+  **AppIndicator and KStatusNotifierItem Support** extension source
+  (`gnome-shell-extension-appindicator` 59-4, `shell-version` includes 48) and
+  a protocol-level watcher harness. The SNI/D-Bus code path does not touch
+  X11/Wayland APIs, so it is display-server agnostic; the iced/winit Wayland
+  feature still compiles.
 - The Windows binary is cross-compiled and inspected (PE section/resource and
   contents), not executed on Windows in this environment.
 - After upgrading, previously extracted flat files remain in the destination
   root; new archives land in per-exam subfolders. `Delete All` cleans both.
+
+## 6. Release record
+
+| Item | Result |
+|---|---|
+| Tag | `v0.10.3` (lightweight) on merge commit `d6bdb61` |
+| Release | <https://github.com/docg1701/dicom-watch/releases/tag/v0.10.3> |
+| Linux asset | `dicom-watch-v0.10.3-linux-x86_64.zip` — 6,718,584 bytes, 8 files (incl. `LICENSE-Obsidian-icon.txt`) |
+| Windows asset | `dicom-watch-v0.10.3-windows-x86_64.zip` — 5,253,972 bytes, 5 files; `dicom-watch.exe` has `.rsrc` (`0x20b48` bytes) |
+| CI | PR check + master push check + tag `check`/`release` all green |
+| Asset smoke test | Downloaded Linux zip binary: loader deps only `libc`/`libm`; E2E + tray full + late-watcher harness all passed in Debian 13 without `libayatana-appindicator3` |
