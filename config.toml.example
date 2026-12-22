@@ -49,5 +49,5 @@ language = "en"
 # D-Bus, so it works on both X11 and Wayland without extra native libraries.
 # On GNOME, install the AppIndicator and KStatusNotifierItem Support extension.
 # Turning the toggle on in the app creates the icon immediately; closing the
-# window only hides it when the tray is available.
+# window closes it to the tray when the tray is available.
 enabled = false

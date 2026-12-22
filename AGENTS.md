@@ -106,6 +106,7 @@ docs/
   architecture.md        — Architecture reference
   fix-plan-v0.10.3.md    — Bugfix investigation, plan and verification
   fix-plan-v0.10.4.md    — Runtime tray-toggle incident, plan and verification
+  fix-plan-v0.10.5.md    — Wayland close-to-tray incident, plan and verification
   regex-guide.md         — User-facing regex documentation
 build.rs             — Windows: embeds icon.ico as .rsrc in the .exe via winres
 assets/
@@ -178,7 +179,7 @@ the CI release job rejects a mismatch.
 - Validate config at startup — crash with a clear message, never default-fill
 - Log errors with context (file path, pattern, error message)
 - Extract each archive into its own destination subfolder — never overwrite a previous exam
-- Never hide the window to the tray unless the tray is initialized and its watcher is available
+- Close-to-tray destroys the window (daemon) and reopens it on restore — never `Mode::Hidden` (no-op on Wayland); only when tray + watcher are available
 - **Every release MUST have both Linux AND Windows zips uploaded to GitHub Release assets**
 
 ### ⚠️ Ask first
