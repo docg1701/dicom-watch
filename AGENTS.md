@@ -4,17 +4,11 @@
 
 ## Agent behavior — documentation freshness
 
-- **Before any development, bugfix, or review cycle**, run `SKILL:find-docs` to
-  refresh the agent's knowledge of the libraries and tools involved in that
-  cycle. Do not rely on training-data memory alone.
-- **If a code-related operation fails twice in a row**, stop and run
-  `SKILL:find-docs` before the next attempt. Do not retry blindly.
-- **If the agent is less than 90% certain** it can write the code from training
-  memory alone, run `SKILL:find-docs` first.
-- **When analyzing code**, account for the difference between the repository's
-  current (latest stable) version of each dependency and the version that was
-  current at the model's training cutoff. Prefer the repository's actual
-  version.
+- Before any development, bugfix, or review cycle (and after two consecutive
+  failures, or whenever <90% certain), run `SKILL:find-docs` to refresh
+  knowledge of the libraries/tools involved; never rely on training memory alone.
+- When analyzing code, prefer the repository's actual dependency versions over
+  whatever was current at the model's training cutoff.
 
 ## Commands
 
@@ -40,29 +34,19 @@ cargo build --release                   # optimized binary at target/release/dic
 
 ### Windows-specific
 
-Cross-compile from Linux or build on a Windows machine:
-
 ```bash
-# From Linux (requires mingw-w64 + Rust target):
+# Cross-compile from Linux (requires mingw-w64 + windres + Rust target)
 rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 # Binary at target/x86_64-pc-windows-gnu/release/dicom-watch.exe
 
-# Or on Windows:
+# Or build natively on Windows
 cargo build --release
 # Binary at target\release\dicom-watch.exe
 ```
 
-Package and upload (Linux):
-```bash
-./scripts/release-windows.sh vX.Y.Z
-```
-
-Manual packaging (Windows):
-```powershell
-# Create zip containing dicom-watch.exe + config.toml.example + alarm.wav
-# Upload via gh release upload vX.Y.Z dicom-watch-vX.Y.Z-windows-x86_64.zip
-```
+Package and upload from Linux: `./scripts/release-windows.sh vX.Y.Z`
+(zip contents match the list below).
 
 ## Full development & release routine
 
@@ -85,7 +69,7 @@ CI never compiles. clippy and test are LOCAL.
 4. PR → merge to master
 5. git tag vA.B.C <merge-commit-sha>   # LIGHTWEIGHT — NOT -a, NOT -m
 6. git push origin vA.B.C
-7. CI fires: fmt check passes → release job auto-creates GitHub Release with categorized changelog
+7. CI fires: fmt check + tag↔Cargo.toml version guard → release job auto-creates GitHub Release with categorized changelog
 8. LOCAL: cargo build --release
 9. LOCAL: ./scripts/release.sh vA.B.C          # Linux zip → upload
 10. LOCAL: ./scripts/release-windows.sh vA.B.C  # Windows zip → upload (cross-compile or VM)
@@ -106,20 +90,23 @@ Windows zip contains: `dicom-watch.exe` + `LICENSE-Obsidian-icon.txt` + `config.
 ```
 src/
   main.rs      — Iced GUI: AppState, Message, update(), view(), subscription()
-  watcher.rs   — Background thread: notify watcher, zip extraction, sound
+  watcher.rs   — Background thread: notify watcher, per-archive zip extraction, sound
   config.rs    — Config load/validate from config.toml, FilterMode, path resolution
+  tray.rs      — System tray: Linux SNI/DBusMenu via ksni, Windows via tray-icon, events → GUI
 locales/
   en.toml      — English translations
   pt-BR.toml   — Brazilian Portuguese translations
 scripts/
-  release.sh   — Local build + package + upload to GitHub Release (Linux)
-  install.sh   — Linux: installs .desktop entry + icon to application menu
+  release.sh          — Local build + package + upload to GitHub Release (Linux)
+  release-windows.sh  — Cross-compile + package + upload to GitHub Release (Windows)
+  install.sh          — Linux: installs .desktop entry + icon to application menu
+  uninstall.sh        — Linux: removes the .desktop entry + icon
 config.toml.example  — Documented template; user copies to config.toml
 docs/
-  PRD.md             — Product requirements (v0.5.0 - v0.7.0)
-  ROADMAP.md         — Future milestones
-  regex-guide.md     — User-facing regex documentation
-build.rs             — Windows: embeds icon.ico into .exe via winres
+  architecture.md        — Architecture reference
+  fix-plan-v0.10.3.md    — Bugfix investigation, plan and verification
+  regex-guide.md         — User-facing regex documentation
+build.rs             — Windows: embeds icon.ico as .rsrc in the .exe via winres
 assets/
   icon.png           — App icon (256×256, embedded at compile time)
   icon.ico           — Multi-resolution Windows icon (16/32/48/256)
@@ -133,31 +120,22 @@ assets/
 **Functions ≤ 30 lines.** Extract helpers. `watcher::start()` is the exception —
 one long-lived thread spawn, acceptable.
 
-**Thread communication: channels, never shared mutable state.**
-```rust
-// Good
-let (tx, rx) = iced::futures::channel::mpsc::unbounded();
-watcher::start(src, dst, mode, pat, sound, file, tx, running);
-StreamExt::map(rx, Message::LogLine)
+**Archives never write into the destination root.** Each archive is extracted
+into its own sanitized subfolder (`<stem>`, `<stem> (2)`, …).
 
-// Bad
-Arc<Mutex<Vec<String>>> polled in the UI
-```
+**Thread communication: channels, never shared mutable state.** Use
+`iced::futures::channel::mpsc::unbounded()` + `StreamExt::map(rx, Message::LogLine)`
+instead of `Arc<Mutex<Vec<String>>>` polled by the UI.
 
-**Error handling: validate early, fail loud.**
-```rust
-// Good — crash at startup with exact field name
-let config = config::load_config(&exe_dir)?;
-
-// Bad — silently use defaults for missing config
-let source = config.directories.source.unwrap_or("/tmp");
-```
+**Error handling: validate early, fail loud.** Call `config::load_config(&exe_dir)?`
+at startup; never default-fill missing paths.
 
 ## Testing (LOCAL ONLY)
 
 - `#[cfg(test)] mod tests` inline at the bottom of each source file
 - Naming: `test_<function>_<scenario>`
-- Test: config validation paths, regex compilation, path resolution
+- Test: config validation paths, regex compilation, path resolution, archive
+  extraction and per-exam destination naming
 - Do NOT test: GUI layout (Iced widgets), sound playback, notify events
 - `cargo test` runs locally before push
 
@@ -173,7 +151,7 @@ let source = config.directories.source.unwrap_or("/tmp");
 | Trigger | What runs |
 |---------|-----------|
 | Push / PR to `master` | `cargo fmt --check` (zero compilation) |
-| Push tag `v*.*.*` | `cargo fmt --check`, then `release` job auto-creates GitHub Release |
+| Push tag `v*.*.*` | `cargo fmt --check`, tag↔`Cargo.toml` version guard, then `release` job auto-creates GitHub Release |
 
 CI never compiles. Never runs clippy. Never runs tests. All of that is local.
 Linting and testing are mandatory locally before every push:
@@ -188,7 +166,8 @@ Release binary is built locally (`cargo build --release`) and uploaded via
 ## Version — single source of truth
 
 `Cargo.toml` → `version` field. `Cargo.lock` syncs on `cargo build`.
-Never edit version numbers anywhere else.
+Never edit version numbers anywhere else. Release tags are `v<version>` and
+the CI release job rejects a mismatch.
 
 ## Boundaries
 
@@ -197,6 +176,7 @@ Never edit version numbers anywhere else.
 - Commit `Cargo.lock` together with `Cargo.toml` changes
 - Validate config at startup — crash with a clear message, never default-fill
 - Log errors with context (file path, pattern, error message)
+- Extract each archive into its own destination subfolder — never overwrite a previous exam
 - **Every release MUST have both Linux AND Windows zips uploaded to GitHub Release assets**
 
 ### ⚠️ Ask first
