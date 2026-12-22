@@ -191,7 +191,7 @@ The tray backend is selected at compile time:
 
 | Platform | Backend | Runtime requirements |
 |----------|---------|----------------------|
-| Linux | `ksni` 0.3 — `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` over session D-Bus | a StatusNotifierWatcher/host (KDE/Plasma, XApp/LXQt, or the GNOME AppIndicator extension) |
+| Linux | `ksni` 0.3 — `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` over session D-Bus | a StatusNotifierWatcher/host (KDE/Plasma, XApp/LXQt, or the GNOME AppIndicator and KStatusNotifierItem Support extension) |
 | Windows | `tray-icon` 0.19 — Win32 notification area | none |
 
 On Linux the tray path only talks to the session D-Bus; it does not touch X11
@@ -235,10 +235,10 @@ are returned and used by the polling thread.
 ### Phase 2: Icon + menu
 
 - **Linux:** `ksni` serves `/StatusNotifierItem` and `/MenuBar`. The icon is
-  delivered as `IconPixmap` entries; GNOME's AppIndicator extension selects
-  the smallest pixmap ≥ the panel icon size. Cogl's `ARGB_8888` format expects
-  bytes in `A,R,G,B` memory order, which matches the SNI ARGB32 network-order
-  encoding.
+  delivered as `IconPixmap` entries; GNOME's AppIndicator and
+  KStatusNotifierItem Support extension selects the smallest pixmap ≥ the
+  panel icon size. Cogl's `ARGB_8888` format expects bytes in `A,R,G,B` memory
+  order, which matches the SNI ARGB32 network-order encoding.
 - **Windows:** embedded PNG is decoded to RGBA and passed to
   `tray_icon::TrayIconBuilder`.
 

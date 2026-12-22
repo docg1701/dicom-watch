@@ -20,7 +20,8 @@ Minimizes to the system tray — close the window and it keeps watching.
 Right-click the tray icon to restore, toggle, delete all, or quit.
 On Linux the icon is a StatusNotifierItem over the session D-Bus, so it works
 on both X11 and Wayland and needs no extra native libraries; on GNOME, install
-the AppIndicator/KStatusNotifierItem Support extension. Enable with
+the **AppIndicator and KStatusNotifierItem Support** extension
+(`gnome-shell-extension-appindicator` on Debian/Ubuntu). Enable with
 `tray.enabled = true` in `config.toml`.
 
 ## Install

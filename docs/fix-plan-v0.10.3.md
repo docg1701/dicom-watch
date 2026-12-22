@@ -10,8 +10,9 @@
    same patient one after another leaves only the last exam's images in the
    destination folder.
 2. **Tray icon never appears on Debian 13 (trixie) + GNOME 48**, on both Xorg
-   and Wayland, even with the AppIndicator/KStatusNotifierItem extension
-   installed and working for other apps. The tray worked on Linux Mint.
+   and Wayland, even with the AppIndicator and KStatusNotifierItem Support
+   extension installed and working for other apps. The tray worked on Linux
+   Mint.
 
 ## 2. Root causes
 

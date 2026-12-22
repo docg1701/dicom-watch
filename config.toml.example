@@ -47,5 +47,5 @@ language = "en"
 # or quit the application.
 # On Linux the tray uses StatusNotifierItem (AppIndicator) over the session
 # D-Bus, so it works on both X11 and Wayland without extra native libraries.
-# On GNOME, install the AppIndicator/KStatusNotifierItem Support extension.
+# On GNOME, install the AppIndicator and KStatusNotifierItem Support extension.
 enabled = false
