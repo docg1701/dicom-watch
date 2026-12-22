@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
-// Tray menu item IDs set once at startup, read by subscription.
+// Tray menu item IDs, set once when the tray is created (at startup if
+// enabled, or when the user turns the toggle on). Read by the subscription.
 static TRAY_IDS: OnceLock<(String, String, String, String)> = OnceLock::new();
 
 const TITLE: &str = concat!("DicomWatch v", env!("CARGO_PKG_VERSION"));
@@ -54,6 +55,7 @@ struct AppState {
 
     watching: bool,
     tray_enabled: bool,
+    tray_watcher_ok: bool,
 
     log: Vec<String>,
     field_errors: Vec<String>,
@@ -97,6 +99,8 @@ enum TrayAction {
     MenuToggleWatch,
     MenuDeleteAll,
     MenuQuit,
+    WatcherOffline,
+    WatcherOnline,
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +303,20 @@ fn browse_sound_file(
     )
 }
 
+/// Create the tray once and remember its menu IDs.
+///
+/// Safe to call from the startup closure and from the runtime toggle: after
+/// the tray exists this only reports success. On Linux the tray is created
+/// lazily the first time the user enables minimize-to-tray.
+fn initialize_tray() -> Result<(), String> {
+    if TRAY_IDS.get().is_some() {
+        return Ok(());
+    }
+    let ids = tray::init_tray()?;
+    let _ = TRAY_IDS.set(ids);
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -332,13 +350,18 @@ fn main() -> iced::Result {
             // System tray — init_tray() handles platform differences:
             // Linux: pure-Rust StatusNotifierItem (ksni) over session D-Bus.
             // Windows: tray-icon Win32 backend on the calling thread.
+            let mut tray_enabled = false;
+            let mut initial_log = Vec::new();
             if config.tray.enabled {
-                match tray::init_tray() {
-                    Ok(ids) => {
-                        let _ = TRAY_IDS.set(ids);
+                match initialize_tray() {
+                    Ok(()) => {
+                        tray_enabled = true;
+                        initial_log.push(tr("log.tray_enabled"));
                     }
                     Err(e) => {
                         eprintln!("DicomWatch: tray creation failed: {e}");
+                        initial_log
+                            .push(t!("log.tray_init_failed", error = e.as_str()).to_string());
                     }
                 }
             }
@@ -357,8 +380,9 @@ fn main() -> iced::Result {
                 delete_sound_file: config.delete_sound.file.clone(),
                 locale: config.locale.language.clone(),
                 watching: false,
-                tray_enabled: config.tray.enabled,
-                log: Vec::new(),
+                tray_enabled,
+                tray_watcher_ok: true,
+                log: initial_log,
                 field_errors: Vec::new(),
             }
         },
@@ -510,13 +534,31 @@ impl AppState {
             Message::DeleteSoundFilePicked(None) => Task::none(),
 
             Message::TrayEnabledChanged(v) => {
-                self.tray_enabled = v;
+                if v {
+                    match initialize_tray() {
+                        Ok(()) => {
+                            self.tray_enabled = true;
+                            self.log.push(tr("log.tray_enabled"));
+                        }
+                        Err(e) => {
+                            self.tray_enabled = false;
+                            eprintln!("DicomWatch: tray creation failed: {e}");
+                            self.log
+                                .push(t!("log.tray_init_failed", error = e.as_str()).to_string());
+                        }
+                    }
+                } else {
+                    self.tray_enabled = false;
+                    self.log.push(tr("log.tray_disabled"));
+                }
                 save_config(self);
                 Task::none()
             }
 
             Message::WindowCloseRequested(id) => {
-                if self.tray_enabled {
+                let tray_ready =
+                    self.tray_enabled && TRAY_IDS.get().is_some() && self.tray_watcher_ok;
+                if tray_ready {
                     self.log.push(tr("log.tray_minimized"));
                     window::set_mode(id, iced::window::Mode::Hidden)
                 } else {
@@ -541,6 +583,19 @@ impl AppState {
                 }
                 TrayAction::MenuDeleteAll => self.delete_all_files(),
                 TrayAction::MenuQuit => iced::window::latest().and_then(window::close),
+                TrayAction::WatcherOnline => {
+                    self.tray_watcher_ok = true;
+                    self.log.push(tr("log.tray_watcher_online"));
+                    Task::none()
+                }
+                TrayAction::WatcherOffline => {
+                    self.tray_watcher_ok = false;
+                    self.log.push(tr("log.tray_watcher_offline"));
+                    // Never leave a hidden window without a tray icon: bring
+                    // it back if the watcher disappeared while minimized.
+                    iced::window::latest()
+                        .and_then(|id| window::set_mode(id, iced::window::Mode::Windowed))
+                }
             },
         }
     }
@@ -872,9 +927,7 @@ impl AppState {
             subs.push(iced::Subscription::run_with(config, build_watcher_stream));
         }
 
-        if self.tray_enabled
-            && let Some(ids) = TRAY_IDS.get()
-        {
+        if let Some(ids) = TRAY_IDS.get() {
             subs.push(iced::Subscription::run_with(
                 TrayPollConfig {
                     id_restore: ids.0.clone(),

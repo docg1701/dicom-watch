@@ -99,6 +99,7 @@ struct AppState {
     locale: String,           // "en" or "pt-BR"
     watching: bool,
     tray_enabled: bool,       // minimize-to-tray toggle
+    tray_watcher_ok: bool,    // false while StatusNotifierWatcher is unavailable
     log: Vec<String>,         // ring buffer, max ~200 lines
     field_errors: Vec<String>,
 }
@@ -138,8 +139,8 @@ fn subscription(&self) -> Subscription<Message> {
     let mut subs = Vec::new();
     // Watcher (only when watching)
     if self.watching { subs.push(run_with(config, build_watcher_stream)); }
-    // Tray polling (only when tray enabled + icon created)
-    if self.tray_enabled && let Some(ids) = TRAY_IDS.get() { ... }
+    // Tray events whenever a tray exists (created at startup or by the toggle)
+    if let Some(ids) = TRAY_IDS.get() { ... }
     // Close interception (always)
     subs.push(close_request_subscription());
     Subscription::batch(subs)
@@ -199,23 +200,36 @@ or Wayland and has **no GTK/libappindicator runtime dependency**. That is why
 the same code path works on both Xorg and Wayland and on a stock Debian GNOME
 install where `libayatana-appindicator3` is not present.
 
-### Phase 1: Platform bootstrap (`init_tray`)
+### Phase 1: Platform bootstrap (`initialize_tray` / `init_tray`)
 
-Called from the `iced::application()` init closure; `main.rs` only knows the
-backend-agnostic signature `init_tray() -> Result<(String, String, String,
-String), String>` and stores the result in `TRAY_IDS`:
+`initialize_tray()` is idempotent and stores the menu IDs in `TRAY_IDS`. It is
+called from the `iced::application()` init closure when `config.tray.enabled`
+is true **and lazily from `Message::TrayEnabledChanged(true)`**, so turning the
+UI toggle on creates the icon immediately instead of waiting for a restart.
+`main.rs` only knows the backend-agnostic signature `init_tray() ->
+Result<(String, String, String, String), String>`:
 
 ```rust
 iced::application(move || {
+    let mut tray_enabled = false;
+    let mut initial_log = Vec::new();
     if config.tray.enabled {
-        match tray::init_tray() {
-            Ok(ids) => { let _ = TRAY_IDS.set(ids); }
-            Err(e) => eprintln!("DicomWatch: tray creation failed: {e}");
+        match initialize_tray() {
+            Ok(()) => { tray_enabled = true; initial_log.push(tr("log.tray_enabled")); }
+            Err(e) => {
+                eprintln!("DicomWatch: tray creation failed: {e}");
+                initial_log.push(t!("log.tray_init_failed", error = e.as_str()).to_string());
+            }
         }
     }
     AppState { ... }
 })
 ```
+
+If creation fails, `tray_enabled` stays `false`, the error appears in the
+activity log (not only stderr), and closing the window quits instead of hiding
+the app with no tray to restore it. The runtime toggle follows the same rule:
+it reverts to off when `initialize_tray()` fails, and saves that state.
 
 **Linux** (`#[cfg(target_os = "linux")]`): `init_tray()` decodes the embedded
 `icon.png` into ARGB32 network-order `IconPixmap` entries (16/22/24/32/48/64/
@@ -225,9 +239,10 @@ status `Active`) whose localized menu callbacks send `TrayAction` over a
 `assume_sni_available(true)`. The receiver is stored in a module-level
 `Mutex` (`EVENT_RX`), the tray handle in `TRAY_HANDLE`, and the placeholder
 menu IDs in `TRAY_IDS` (`OnceLock`), so the shared `main.rs` plumbing stays
-unchanged. `watcher_offline` prints an actionable stderr diagnostic and
-returns `true`, so a watcher that starts later is registered automatically
-(`watcher_online` logs the re-registration).
+unchanged. `watcher_offline` prints an actionable stderr diagnostic, emits
+`TrayAction::WatcherOffline` for the activity log, and returns `true` so a
+watcher that starts later is registered automatically (`watcher_online` emits
+`TrayAction::WatcherOnline`).
 
 **Windows** (`#[cfg(windows)]`): creates the `tray-icon` tray on the calling
 thread. Win32 tray messages are pumped by winit's event loop; menu item IDs
@@ -261,7 +276,8 @@ A subscription spawns a thread gated by the `StopGuard`/`AtomicBool`:
 
 - **Linux:** receives `TrayAction` from the `std::sync::mpsc` receiver stored
   by `init_tray()` (`recv_timeout` 200 ms) and forwards it to the iced
-  `UnboundedSender`.
+  `UnboundedSender`. This includes `WatcherOffline` / `WatcherOnline` status
+  events used to keep the UI log accurate and the window reachable.
 - **Windows:** polls `TrayIconEvent::receiver()` and `MenuEvent::receiver()`
   every 200 ms, maps event/menu IDs to `TrayAction`, and forwards them.
 
@@ -269,8 +285,16 @@ A subscription spawns a thread gated by the `StopGuard`/`AtomicBool`:
 
 `window::Settings::exit_on_close_request` is set to `false`. The
 `window::close_requests()` subscription fires on X button click:
-- `tray_enabled == true` → `window::set_mode(id, Mode::Hidden)` — hide, don't quit.
-- `tray_enabled == false` → `window::close(id)` — quit.
+- `tray_enabled && TRAY_IDS.is_some() && tray_watcher_ok` →
+  `window::set_mode(id, Mode::Hidden)` — hide, don't quit.
+- Otherwise → `window::close(id)` — quit. This covers the toggle being off,
+  tray creation failure, and a missing StatusNotifierWatcher, so the app is
+  never hidden without a way to restore it.
+
+If the watcher disappears while the window is hidden, `TrayAction::WatcherOffline`
+sets `tray_watcher_ok = false`, logs the reason, and restores the window
+(`Mode::Windowed`). When the watcher returns, `TrayAction::WatcherOnline` logs
+the registration and close-to-tray works again.
 
 The "Quit" tray menu item calls `window::close(id)` directly, which exits
 the app regardless of the setting.
@@ -459,7 +483,7 @@ release if they differ.
 | **Field validation** | Red error text in GUI on every keystroke; `Start` refuses if errors exist |
 | **Watcher** | Log errors and continue; extraction failure doesn't stop watching |
 | **Sound** | Fail silently — spawn and forget; missing audio system doesn't block the app |
-| **Tray** | Log error and continue without tray icon; app remains fully functional |
+| **Tray** | Log to stderr + activity log; creation failure leaves the toggle off and closing quits; a missing watcher auto-registers when it appears and restores a hidden window |
 
 ---
 
