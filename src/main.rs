@@ -330,8 +330,8 @@ fn main() -> iced::Result {
     iced::application(
         move || {
             // System tray — init_tray() handles platform differences:
-            // Linux: spawns a dedicated GTK thread with its own event loop.
-            // Other: creates the tray on the calling thread.
+            // Linux: pure-Rust StatusNotifierItem (ksni) over session D-Bus.
+            // Windows: tray-icon Win32 backend on the calling thread.
             if config.tray.enabled {
                 match tray::init_tray() {
                     Ok(ids) => {

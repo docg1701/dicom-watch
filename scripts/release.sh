@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: ./scripts/release.sh vX.Y.Z
-# Packages the release binary + config.toml.example into a zip and uploads to
-# the GitHub Release (which must already exist — created by CI on tag push).
+# Packages the release binary, install/uninstall scripts, icon, license, config
+# and sounds into a flat zip and uploads it to the GitHub Release (which must
+# already exist — created by CI on tag push).
 set -euo pipefail
 
 TAG="${1:-}"
@@ -24,7 +25,8 @@ echo "==> Binary size: $(du -h "$BIN" | cut -f1)"
 ZIP="dicom-watch-${TAG}-linux-x86_64.zip"
 rm -f "$ZIP"
 
-# Package: binary + install script + icon + config + sound, all at root (flat).
+# Package: binary + install/uninstall scripts + icon + license + config + sounds,
+# all at root (flat).
 # chmod +x on install.sh before zipping so permissions are preserved.
 cp "$BIN" /tmp/dicom-watch
 chmod +x scripts/install.sh
@@ -33,6 +35,7 @@ zip -j "$ZIP" \
     scripts/install.sh \
     scripts/uninstall.sh \
     assets/icon.png \
+    assets/LICENSE-Obsidian-icon.txt \
     config.toml.example \
     assets/alarm.wav \
     assets/delete.wav

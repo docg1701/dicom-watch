@@ -30,9 +30,9 @@
 ```
 src/
   main.rs      — State machine: AppState, Message, update(), view(), subscription()
-  watcher.rs   — Background thread: notify watcher, zip extraction, sound playback
+  watcher.rs   — Background thread: notify watcher, per-archive zip extraction, sound playback
   config.rs    — Config load/validate/save, FilterMode enum, path resolution
-  tray.rs      — System tray: platform bootstrap (GTK thread on Linux), icon + menu creation, event polling (bg thread)
+  tray.rs      — System tray: Linux SNI/DBusMenu (ksni) and Windows tray-icon backends, event bridge
 locales/
   en.toml      — English translations (all UI strings)
   pt-BR.toml   — Brazilian Portuguese translations
@@ -41,7 +41,7 @@ scripts/
   release-windows.sh  — Cross-compile Windows .exe, package zip, upload
   install.sh          — Linux: create .desktop entry + copy icon
   uninstall.sh        — Linux: remove .desktop entry + icon
-build.rs              — Windows: embed .ico into .exe via winres (no-op on Linux)
+build.rs              — Windows: embed .ico into .exe as .rsrc via winres (no-op on Linux)
 assets/
   icon.png            — 256×256 PNG (embedded at compile time via include_bytes!)
   icon.ico            — Multi-res Windows icon (16/32/48/256)
@@ -49,8 +49,9 @@ assets/
   delete.wav          — Delete-all sound (WAV, cross-platform)
 config.toml.example   — Documented template; user copies to config.toml
 docs/
-  architecture.md     — This file
-  regex-guide.md      — User-facing regex documentation
+  architecture.md        — This file
+  fix-plan-v0.10.3.md    — Bugfix investigation, plan and verification
+  regex-guide.md         — User-facing regex documentation
 ```
 
 ### Module responsibilities
@@ -58,9 +59,9 @@ docs/
 | File | Responsibility |
 |------|---------------|
 | `main.rs` | GUI state, layout, message routing, startup, subscription orchestration |
-| `watcher.rs` | Background thread: fs events, zip extraction, sound playback |
+| `watcher.rs` | Background thread: fs events, one-folder-per-archive zip extraction, sound playback |
 | `config.rs` | TOML parsing, validation, path resolution, struct definitions |
-| `tray.rs` | System tray: platform bootstrap, icon + menu creation, event polling (background thread) |
+| `tray.rs` | System tray: Linux StatusNotifierItem via `ksni`, Windows via `tray-icon`, icon/menu, event bridge |
 
 Each file is self-contained. `watcher.rs` has no idea about Iced widgets.
 `tray.rs` has no idea about the watcher. The only coupling is through
@@ -184,13 +185,25 @@ loop exits. Zero `JoinHandle::abort()`.
 
 ---
 
-## 5. System tray architecture (v0.9.9)
+## 5. System tray architecture
 
-The tray has **three threads** on Linux, two on Windows:
+The tray backend is selected at compile time:
+
+| Platform | Backend | Runtime requirements |
+|----------|---------|----------------------|
+| Linux | `ksni` 0.3 — `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` over session D-Bus | a StatusNotifierWatcher/host (KDE/Plasma, XApp/LXQt, or the GNOME AppIndicator and KStatusNotifierItem Support extension) |
+| Windows | `tray-icon` 0.19 — Win32 notification area | none |
+
+On Linux the tray path only talks to the session D-Bus; it does not touch X11
+or Wayland and has **no GTK/libappindicator runtime dependency**. That is why
+the same code path works on both Xorg and Wayland and on a stock Debian GNOME
+install where `libayatana-appindicator3` is not present.
 
 ### Phase 1: Platform bootstrap (`init_tray`)
 
-Called from the `iced::application()` init closure:
+Called from the `iced::application()` init closure; `main.rs` only knows the
+backend-agnostic signature `init_tray() -> Result<(String, String, String,
+String), String>` and stores the result in `TRAY_IDS`:
 
 ```rust
 iced::application(move || {
@@ -204,34 +217,52 @@ iced::application(move || {
 })
 ```
 
-**Linux** (`#[cfg(target_os = "linux")]`): `init_tray()` spawns a dedicated
-GTK thread. `tray-icon` requires a GTK event loop on the creation thread —
-without it, D-Bus messages never dispatch and the icon never appears. The
-thread calls `gtk::init()`, creates the tray + menu via `build_tray()`, leaks
-the tray handle, sends menu item IDs back through a `std::sync::mpsc::channel`,
-then blocks on `gtk::main()` for the process lifetime.
+**Linux** (`#[cfg(target_os = "linux")]`): `init_tray()` decodes the embedded
+`icon.png` into ARGB32 network-order `IconPixmap` entries (16/22/24/32/48/64/
+128/256 px), creates a `ksni` tray (`id = "dicom-watch"`, title `DicomWatch`,
+status `Active`) whose localized menu callbacks send `TrayAction` over a
+`std::sync::mpsc` channel, and spawns the blocking SNI service with
+`assume_sni_available(true)`. The receiver is stored in a module-level
+`OnceLock`; placeholder menu IDs are returned so the shared `main.rs` plumbing
+stays unchanged. `watcher_offline` prints an actionable stderr diagnostic and
+returns `true`, so a watcher that starts later is registered automatically
+(`watcher_online` logs the re-registration).
 
-**Windows** (`#[cfg(not(target_os = "linux"))]`): creates the tray directly
-on the calling thread. Win32 tray messages are pumped by winit's event loop.
+**Windows** (`#[cfg(windows)]`): creates the `tray-icon` tray on the calling
+thread. Win32 tray messages are pumped by winit's event loop; menu item IDs
+are returned and used by the polling thread.
 
-### Phase 2: Icon + menu creation (`build_tray`, private)
+### Phase 2: Icon + menu
 
-Decodes the embedded `icon.png` (via `include_bytes!`) to RGBA, builds the
-context menu using localized strings from `t!("tray_menu.*")`, and creates
-the tray icon via `tray_icon::TrayIconBuilder`:
+- **Linux:** `ksni` serves `/StatusNotifierItem` and `/MenuBar`. The icon is
+  delivered as `IconPixmap` entries; GNOME's AppIndicator and
+  KStatusNotifierItem Support extension selects the smallest pixmap ≥ the
+  panel icon size. Cogl's `ARGB_8888` format expects bytes in `A,R,G,B` memory
+  order, which matches the SNI ARGB32 network-order encoding.
+- **Windows:** embedded PNG is decoded to RGBA and passed to
+  `tray_icon::TrayIconBuilder`.
+
+Menu entries use localized strings from `t!("tray_menu.*")`:
 
 - **Restore** — `t!("tray_menu.restore")`
 - **Start/Stop Watching** — `t!("tray_menu.toggle_watch")`
 - **Delete All Files** — `t!("tray_menu.delete_all")`
 - **Quit** — `t!("tray_menu.quit")`
 
-Menu item IDs are stored in a `static OnceLock` for the event polling thread.
+On GNOME, a single left-click on the icon opens this menu (Restore is the
+first entry; a double-click calls `Activate`), right-click toggles the menu,
+and middle-click calls `SecondaryActivate` (ignored). On XApp/LXQt hosts,
+left-click calls `Activate`. Both paths restore the window.
 
-### Phase 3: Event polling (`start`, background thread)
+### Phase 3: Event bridge (`start`, background thread)
 
-A subscription spawns a thread that polls `TrayIconEvent::receiver()` and
-`MenuEvent::receiver()` every 200ms. Events are forwarded as `TrayAction`
-variants to the GUI via `UnboundedSender`.
+A subscription spawns a thread gated by the `StopGuard`/`AtomicBool`:
+
+- **Linux:** receives `TrayAction` from the `std::sync::mpsc` receiver stored
+  by `init_tray()` (`recv_timeout` 200 ms) and forwards it to the iced
+  `UnboundedSender`.
+- **Windows:** polls `TrayIconEvent::receiver()` and `MenuEvent::receiver()`
+  every 200 ms, maps event/menu IDs to `TrayAction`, and forwards them.
 
 ### Close interception
 
@@ -253,8 +284,9 @@ the app regardless of the setting.
 
 - `watcher.rs` — sound playback (`paplay`/`aplay` on Unix, `PlaySoundW` on Windows)
 - `watcher.rs` — Unix file permissions on extracted entries
-- `tray.rs` — `gtk::init()` + `gtk::main()` on Linux in a dedicated thread
-- `build.rs` — Windows `.ico` embedding
+- `tray.rs` — Linux `ksni` SNI backend vs Windows `tray-icon` backend
+- `build.rs` — Windows `.ico` resource embedding (extra `resource.o` link arg on GNU targets)
+- `Cargo.toml` — `ksni` on Linux, `tray-icon`/`winapi` on Windows
 
 ### 6.2 Sound playback
 
@@ -268,11 +300,13 @@ Linux (`paplay`/`aplay`) and Windows (`PlaySoundW`).
 
 | Platform | Zip contents |
 |----------|-------------|
-| Linux | `dicom-watch` + `install.sh` + `icon.png` + `config.toml.example` + `alarm.wav` + `delete.wav` |
-| Windows | `dicom-watch.exe` + `config.toml.example` + `alarm.wav` + `delete.wav` |
+| Linux | `dicom-watch` + `install.sh` + `uninstall.sh` + `icon.png` + `LICENSE-Obsidian-icon.txt` + `config.toml.example` + `alarm.wav` + `delete.wav` |
+| Windows | `dicom-watch.exe` + `LICENSE-Obsidian-icon.txt` + `config.toml.example` + `alarm.wav` + `delete.wav` |
 
-Linux binary is dynamically linked (glibc, X11, Wayland, GTK3).
-Windows binary is statically linked via `x86_64-pc-windows-gnu`.
+Linux binary is dynamically linked against glibc only; X11/Wayland libraries
+are loaded from the desktop at runtime via `dlopen` (no GTK/AppIndicator
+packages needed). Windows binary is statically linked via
+`x86_64-pc-windows-gnu` with the icon embedded as a `.rsrc` section.
 
 ---
 
@@ -361,6 +395,33 @@ pub fn resolve_path(path_str: &str, exe_dir: &Path) -> PathBuf {
 Relative paths (like `alarm.wav`) resolve against the directory containing the
 binary. No hardcoded install paths.
 
+### 8.5 Destination layout
+
+Every processed archive is extracted into its own subdirectory under
+`directories.destination`:
+
+```
+<destination>/
+  CT_2024-01-01/        ← exam zip "CT_2024-01-01.zip"
+  CT_2024-01-01 (2)/    ← second archive with the same stem
+  RM_2024-02-10/
+```
+
+The folder name is derived from the archive stem, sanitized for path safety
+(separators/control/Windows-invalid characters replaced, trailing dots and
+spaces stripped, 120-byte cap, `exam` fallback), and allocated atomically with
+`fs::create_dir` (`name`, `name (2)`, …). Entries keep their in-archive relative
+paths and are checked with `enclosed_name()` to prevent zip-slip. On failure
+(or if no file could be extracted) the partial folder is removed and the zip is
+left for retry. `Delete All` removes the subdirectories recursively.
+
+The watcher reacts to files created in the source directory and to files
+renamed into it (`EventKind::Create` and
+`EventKind::Modify(ModifyKind::Name(RenameMode::To))`). Browsers commonly
+finish downloads by renaming a temporary `.crdownload`/`.part` file to `.zip`,
+which surfaces as `RenameMode::To` on Linux inotify and as
+`FILE_ACTION_RENAMED_NEW_NAME` on Windows; both are handled.
+
 ---
 
 ## 9. Release pipeline
@@ -370,19 +431,22 @@ binary. No hardcoded install paths.
 | Trigger | Action |
 |---------|--------|
 | Push to `master` | `cargo fmt --check` |
-| Push tag `v*.*.*` | `cargo fmt --check`, then auto-create GitHub Release |
+| Pull request to `master` | `cargo fmt --check` |
+| Push tag `v*.*.*` | `cargo fmt --check`, tag↔`Cargo.toml` version guard, then auto-create GitHub Release |
 
 CI never compiles. All building, linting, and testing is local.
 
 ### 9.2 Version workflow
 
 ```
-bump Cargo.toml → cargo build (sync Cargo.lock) → commit → merge
-→ git tag vX.Y.Z <sha> → git push origin vX.Y.Z
+bump Cargo.toml → cargo build (sync Cargo.lock) → commit → PR → merge
+→ git tag vX.Y.Z <merge-sha> → git push origin vX.Y.Z
 → CI creates release → cargo build --release → release.sh → release-windows.sh
 ```
 
-Tags are **lightweight** (`git tag v0.9.6 <sha>`, never `-a`/`-m`).
+Tags are **lightweight** (`git tag v0.10.3 <sha>`, never `-a`/`-m`). The tag
+must be `v<Cargo.toml version>`; the release job fails before creating a
+release if they differ.
 
 ---
 
@@ -411,13 +475,15 @@ Tags are **lightweight** (`git tag v0.9.6 <sha>`, never `-a`/`-m`).
 | `chrono` | Timestamps in log lines |
 | `rfd` 0.17 | Native file/folder picker dialogs + message dialogs |
 | `rust-i18n` 4 | Compile-time i18n, `set_locale` at runtime |
-| `tray-icon` 0.19 | Cross-platform system tray (GTK/AppIndicator on Linux, Win32 on Windows) |
-| `image` 0.25 | PNG → RGBA conversion for tray icon |
-| `gtk` 0.18 (Linux) | `gtk::init()` for tray on Linux |
+| `tray-icon` 0.19 (Windows) | Win32 notification-area tray backend |
+| `ksni` 0.3 (Linux) | StatusNotifierItem + DBusMenu over session D-Bus; no GTK/libappindicator runtime dependency |
+| `image` 0.25 | PNG decode/resize for the tray icon |
 | `winapi` (Win) | `PlaySoundW` for audio |
-| `winres` (build) | Embed `.ico` in Windows `.exe` |
+| `winres` (build) | Embed `.ico` as `.rsrc` in Windows `.exe` |
 
-No async runtime, no HTTP client, no database.
+No application-level async runtime, no HTTP client, no database. (`ksni`'s
+D-Bus service uses a small internal executor from `async-io`; the GUI remains
+synchronous Iced.)
 
 ---
 
@@ -447,12 +513,15 @@ config.toml.example
 4. **Thread lifecycle via `AtomicBool` + `StopGuard`.** No `JoinHandle::abort()`.
 5. **Config is validated before the GUI opens.** Crash with `rfd::MessageDialog`.
 6. **Platform differences in `#[cfg]` blocks, not in business logic.**
-7. **No async runtime** unless you have 10+ concurrent IO streams.
+7. **No application-level async runtime** unless you have 10+ concurrent IO
+   streams (library-internal executors, e.g. for a D-Bus tray, are fine).
 8. **All strings in locale files.** Never hardcode user-visible text.
 9. **Save config on every field change.** No separate save button.
 10. **Release CI does format-check only.** Build + package is local.
 11. **Functions ≤ 30 lines. Files ≤ 500 lines.**
 12. **All bundled audio files use WAV** for cross-platform compatibility.
+13. **Archives never write into the destination root.** Extract each archive
+    into its own sanitized, collision-safe subfolder.
 
 ### 12.3 Cargo.toml template
 
@@ -474,7 +543,11 @@ rust-i18n = "4"
 chrono = "0.4"
 
 [target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.19", default-features = false }
 winapi = { version = "0.3", features = [...] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 
 [build-dependencies]
 winres = "0.1"
@@ -491,9 +564,10 @@ strip = true
 ## 13. What this architecture avoids
 
 - **No `Arc<Mutex<T>>` in production code.**
-- **No async runtime.**
+- **No application-level async runtime** (only library-internal D-Bus executors).
 - **No event bus, no pub/sub.**
 - **No widget library wrapping.**
 - **No CI build matrix.**
 - **No installer.**
+- **No GTK or libappindicator runtime dependency on Linux.**
 - **No auto-updater.**
