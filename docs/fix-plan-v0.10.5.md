@@ -108,15 +108,32 @@ delay before exiting fixes the ordering.
 
 ## 4. Verification
 
-- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+- [x] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
       `cargo test` (20 tests).
-- [ ] UI E2E scenarios A, B, C1, C2, D, E, F against the built binary.
-- [ ] `Gio.DBusProxy` extension v60 emulation and SNI harness (full + late).
-- [ ] Exam E2E against the release binary.
-- [ ] Windows cross-build (`.exe` with `.rsrc`).
-- [ ] PR check, master push check, tag `v0.10.5` release creation.
-- [ ] Linux/Windows zips uploaded and validated; downloaded Linux asset
+- [x] UI E2E scenarios A, B, C1, C2, D, E, F against the built and released
+      binaries (X closes/destroys the window, Activate/Restore opens a new
+      750×700 window, state/log survives; background exam extraction while
+      closed; Quit exits 0).
+- [x] `Gio.DBusProxy` extension v60 emulation and SNI harness (full + late).
+- [x] Exam E2E against the release binary.
+- [x] Windows cross-build (`.exe` with `.rsrc`; no dead-code warnings).
+- [x] PR check, master push check, tag `v0.10.5` release creation.
+      PR run `51077917741` (`check` pass, `release` skipped); master push
+      `51078743030` (`check` pass); tag `v0.10.5` run `51078844014`
+      (`check` + `release` pass).
+- [x] Linux/Windows zips uploaded and validated; downloaded Linux asset
       smoke-tested with scenarios A–F and exam E2E.
+
+## 6. Release record
+
+| Item | Result |
+|---|---|
+| PR | [#7](https://github.com/docg1701/dicom-watch/pull/7) (squash merge `3bf2ba1`) |
+| Tag | `v0.10.5` (lightweight) on `3bf2ba1` |
+| Release | <https://github.com/docg1701/dicom-watch/releases/tag/v0.10.5> |
+| Linux asset | `dicom-watch-v0.10.5-linux-x86_64.zip` — 6,717,337 bytes, 8 files; SHA-256 `0703567605544f1f5d4489446b12af89a22797ba5455f995666389e91ec78e66` |
+| Windows asset | `dicom-watch-v0.10.5-windows-x86_64.zip` — 5,253,920 bytes, 5 files; `.rsrc` `0x20b48`; SHA-256 `2e804f71c4d7a22dee66b01d2052ea6b36e432bbec2666344ceb7861d0213dde` |
+| Downloaded asset smoke test | Scenarios A–F, `Gio.DBusProxy` extension-v60 emulation, exam E2E and SNI full/late harness all passed; loader deps only libc/libm |
 
 ## 5. Residual notes
 
