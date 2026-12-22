@@ -1,7 +1,9 @@
 # Fix plan — v0.10.4 (runtime tray toggle + safe close-to-tray)
 
-> Status: executed and verified. Release: `v0.10.4` (previous `v0.10.3`).
-> Incident report and verification record for the tray toggle regression.
+> Status: executed and verified. Release:
+> [`v0.10.4`](https://github.com/docg1701/dicom-watch/releases/tag/v0.10.4)
+> (previous `v0.10.3`). Incident report and verification record for the tray
+> toggle regression.
 
 ## 1. Incident
 
@@ -103,12 +105,26 @@ The same review found related lifecycle gaps:
       registered -> close hides -> Activate restores -> toggle off -> close
       exits. C1/D/E verify the safe fallbacks; screenshots confirm the
       activity-log messages and toggle state.)
-- [ ] Existing exam E2E and tray harness (en/pt-BR, late watcher) against the
+- [x] Existing exam E2E and tray harness (full en, late watcher) against the
       release binary.
-- [ ] Windows cross-build (`.exe` with `.rsrc`).
-- [ ] PR check, master push check, tag `v0.10.4` release creation.
-- [ ] Linux/Windows zips uploaded and validated; downloaded Linux asset tested
-      with scenario A (runtime toggle) and exam E2E.
+- [x] Windows cross-build (`.exe` with `.rsrc`, `0x20b48` bytes).
+- [x] PR check, master push check, tag `v0.10.4` release creation.
+      PR run `51072675266` (`check` pass, `release` skipped); master push
+      `51073652948` (`check` pass); tag `v0.10.4` run `51073740972`
+      (`check` + `release` pass).
+- [x] Linux/Windows zips uploaded and validated; downloaded Linux asset tested
+      with all scenarios A/B/C1/C2/D/E and exam E2E.
+
+## 6. Release record
+
+| Item | Result |
+|---|---|
+| PR | [#6](https://github.com/docg1701/dicom-watch/pull/6) (squash merge `cee5703`) |
+| Tag | `v0.10.4` (lightweight) on `cee5703` |
+| Release | <https://github.com/docg1701/dicom-watch/releases/tag/v0.10.4> |
+| Linux asset | `dicom-watch-v0.10.4-linux-x86_64.zip` — 6,720,618 bytes, 8 files; SHA-256 `ef4845bfe2241ead3cefc11c836756c8a2eed0a691a17ba582d849745f0328c9` |
+| Windows asset | `dicom-watch-v0.10.4-windows-x86_64.zip` — 5,255,895 bytes, 5 files; exe `.rsrc` `0x20b48`; SHA-256 `716bd79c9365097582808058c643500f330f704f9540e441d786db51c439a6d6` |
+| Downloaded asset smoke test | Scenario A (config off → toggle on → SNI registered → close hides → Activate restores → toggle off → close exits) plus B/C1/C2/D/E, exam E2E and SNI full/late harness: all passed; loader deps only libc/libm |
 
 ## 5. Residual notes
 
