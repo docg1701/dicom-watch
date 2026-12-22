@@ -33,9 +33,10 @@ const ID_QUIT: &str = "quit";
 
 const TRAY_TITLE: &str = "DicomWatch";
 
-/// Icon sizes offered through SNI `IconPixmap`. GNOME's AppIndicator extension
-/// picks the smallest pixmap that is at least `16 * scale`, and the native
-/// size keeps the full-resolution artwork available for HiDPI panels.
+/// Icon sizes offered through SNI `IconPixmap`. GNOME's AppIndicator and
+/// KStatusNotifierItem Support extension picks the smallest pixmap that is at
+/// least `16 * scale`, and the native size keeps the full-resolution artwork
+/// available for HiDPI panels.
 #[cfg(any(target_os = "linux", test))]
 const ICON_SIZES: [u32; 8] = [16, 22, 24, 32, 48, 64, 128, 256];
 
@@ -59,9 +60,10 @@ fn tray_labels() -> TrayLabels {
 
 /// An icon in ARGB32 network byte order: one `[A, R, G, B]` group per pixel.
 ///
-/// GNOME's AppIndicator extension hands `IconPixmap` bytes straight to Cogl's
-/// `ARGB_8888` format, whose components are stored in increasing memory order
-/// as A, R, G, B (verified against the Cogl pixel-format docs).
+/// GNOME's AppIndicator and KStatusNotifierItem Support extension hands
+/// `IconPixmap` bytes straight to Cogl's `ARGB_8888` format, whose components
+/// are stored in increasing memory order as A, R, G, B (verified against the
+/// Cogl pixel-format docs).
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ArgbIcon {
@@ -248,10 +250,12 @@ mod linux {
 
         fn watcher_online(&self) {
             eprintln!("DicomWatch: tray: StatusNotifierWatcher is online; tray icon registered.");
+            self.emit(TrayAction::WatcherOnline);
         }
 
         fn watcher_offline(&self, reason: OfflineReason) -> bool {
             eprintln!("DicomWatch: tray: {}", offline_message(&reason));
+            self.emit(TrayAction::WatcherOffline);
             true
         }
 
@@ -292,8 +296,8 @@ mod linux {
     }
 
     pub(super) fn offline_message(reason: &OfflineReason) -> String {
-        let hint = "On GNOME, install/enable the AppIndicator extension \
-                    (gnome-shell-extension-appindicator).";
+        let hint = "On GNOME, install/enable the AppIndicator and KStatusNotifierItem \
+                    Support extension (gnome-shell-extension-appindicator).";
         match reason {
             OfflineReason::Error(ksni::Error::Watcher(err)) => format!(
                 "org.kde.StatusNotifierWatcher is not available ({err}). \
@@ -652,5 +656,27 @@ mod tests {
         assert!(offline.contains("AppIndicator"), "{offline}");
         let error = linux::offline_message(&ksni::OfflineReason::Error(ksni::Error::WontShow));
         assert!(error.contains("AppIndicator"), "{error}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_watcher_status_events() {
+        use ksni::Tray as _;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tray = linux::DicomTray {
+            pixmaps: Vec::new(),
+            event_tx: tx,
+        };
+        assert!(tray.watcher_offline(ksni::OfflineReason::No));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Ok(TrayAction::WatcherOffline)
+        ));
+        tray.watcher_online();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Ok(TrayAction::WatcherOnline)
+        ));
     }
 }

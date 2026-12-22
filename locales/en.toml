@@ -33,6 +33,11 @@ waiting = "Waiting for files..."
 watching_start = "[Watch] Starting..."
 watcher_stopped = "Watcher stopped."
 tray_minimized = "Window hidden to system tray. Right-click tray icon to restore or quit."
+tray_enabled = "Minimize to system tray enabled. Closing the window hides it to the tray."
+tray_disabled = "Minimize to system tray disabled. Closing the window quits the app."
+tray_init_failed = "Tray unavailable: %{error}. Closing the window will quit the app."
+tray_watcher_offline = "Tray watcher unavailable. Install/enable the AppIndicator and KStatusNotifierItem Support extension; the icon appears automatically when it becomes available. Closing the window now quits the app."
+tray_watcher_online = "Tray watcher available; tray icon registered."
 
 [error]
 source_missing = "Source directory does not exist: %{path}"
