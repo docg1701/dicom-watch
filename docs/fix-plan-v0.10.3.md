@@ -166,9 +166,13 @@ Status values are filled from actual command output during execution.
 - [x] `Id`, `Title`, `Status`, `Menu`, `IconPixmap` properties match GNOME
       extension v59 expectations; decoded icon matches `assets/icon.png`
       (ARGB order, dimensions, pixel values).
-- [x] DBusMenu `GetLayout` returns localized labels; `Event('clicked')` for
-      Restore/Start-Stop/Delete All/Quit produces the expected app action;
-      `Activate` restores the window.
+- [x] DBusMenu menu path matches the GNOME extension: `GetLayout(0, -1,
+      ['type', 'children-display'])` returns the root, child IDs and submenu
+      flag; `GetGroupProperties(ids, [])` returns the localized labels (ksni
+      omits default `type`/`label` properties per the DBusMenu spec, and the
+      extension's `PropertyStore` supplies the defaults). `Event('clicked')`
+      for Restore/Start-Stop/Delete All/Quit produces the expected app
+      action; `Activate` restores the window.
 - [x] Missing watcher: app starts, clear diagnostic, no crash; late watcher is
       registered automatically.
 - [x] Windows branch still compiles (cross-build) and tray code unchanged.
@@ -209,6 +213,11 @@ Status values are filled from actual command output during execution.
   feature still compiles.
 - The Windows binary is cross-compiled and inspected (PE section/resource and
   contents), not executed on Windows in this environment.
+- Close-to-tray still keys off `tray.enabled` rather than tray-init success
+  (pre-existing), so if `init_tray()` failed completely (e.g. no session D-Bus)
+  closing the window would hide it without an icon. The new backend only needs
+  the session bus and prints an actionable diagnostic + auto-registers when a
+  watcher appears; tying close-to-tray to init success is a possible follow-up.
 - After upgrading, previously extracted flat files remain in the destination
   root; new archives land in per-exam subfolders. `Delete All` cleans both.
 
@@ -222,3 +231,4 @@ Status values are filled from actual command output during execution.
 | Windows asset | `dicom-watch-v0.10.3-windows-x86_64.zip` — 5,253,972 bytes, 5 files; `dicom-watch.exe` has `.rsrc` (`0x20b48` bytes) |
 | CI | PR check + master push check + tag `check`/`release` all green |
 | Asset smoke test | Downloaded Linux zip binary: loader deps only `libc`/`libm`; E2E + tray full + late-watcher harness all passed in Debian 13 without `libayatana-appindicator3` |
+| Independent review | No blockers/majors; real extension-path emulation (GetLayout + GetGroupProperties + Event/Activate) and edge-case E2E (zip-slip, empty/corrupt zips, unicode/space names, pre-existing file collision) passed against the downloaded release binary |

@@ -223,8 +223,9 @@ iced::application(move || {
 status `Active`) whose localized menu callbacks send `TrayAction` over a
 `std::sync::mpsc` channel, and spawns the blocking SNI service with
 `assume_sni_available(true)`. The receiver is stored in a module-level
-`OnceLock`; placeholder menu IDs are returned so the shared `main.rs` plumbing
-stays unchanged. `watcher_offline` prints an actionable stderr diagnostic and
+`Mutex` (`EVENT_RX`), the tray handle in `TRAY_HANDLE`, and the placeholder
+menu IDs in `TRAY_IDS` (`OnceLock`), so the shared `main.rs` plumbing stays
+unchanged. `watcher_offline` prints an actionable stderr diagnostic and
 returns `true`, so a watcher that starts later is registered automatically
 (`watcher_online` logs the re-registration).
 
@@ -518,7 +519,8 @@ config.toml.example
 8. **All strings in locale files.** Never hardcode user-visible text.
 9. **Save config on every field change.** No separate save button.
 10. **Release CI does format-check only.** Build + package is local.
-11. **Functions ≤ 30 lines. Files ≤ 500 lines.**
+11. **Functions ≤ 30 lines.** Keep files compact; inline `#[cfg(test)]`
+    modules may push source files past the 500-line guideline.
 12. **All bundled audio files use WAV** for cross-platform compatibility.
 13. **Archives never write into the destination root.** Extract each archive
     into its own sanitized, collision-safe subfolder.
