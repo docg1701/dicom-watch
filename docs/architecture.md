@@ -100,6 +100,7 @@ struct AppState {
     watching: bool,
     tray_enabled: bool,       // minimize-to-tray toggle
     tray_watcher_ok: bool,    // false while StatusNotifierWatcher is unavailable
+    window_id: Option<window::Id>, // current window; None while closed to tray
     log: Vec<String>,         // ring buffer, max ~200 lines
     field_errors: Vec<String>,
 }
@@ -124,6 +125,7 @@ enum Message {
     TrayEnabledChanged(bool),
     TrayEvent(TrayAction),
     WindowCloseRequested(iced::window::Id),
+    ExitRequested,
 }
 ```
 
@@ -131,6 +133,9 @@ Three categories:
 - **User actions** → mutate state, re-validate, save config.
 - **Async results** (`*Picked`) → receive `PathBuf` from `rfd::AsyncFileDialog`.
 - **Thread messages** (`LogLine`, `TrayEvent`) → pushed from background subscriptions.
+
+Window lifecycle messages (`WindowCloseRequested`, `ExitRequested`) drive the
+Iced daemon: close-to-tray destroys the window while the process stays alive.
 
 ### 3.4 Subscription — composed via `Subscription::batch`
 
@@ -188,6 +193,14 @@ loop exits. Zero `JoinHandle::abort()`.
 
 ## 5. System tray architecture
 
+The app runs as an **Iced daemon** (`iced::daemon`) rather than a
+single-window `iced::application`: the daemon stays alive with zero windows,
+which is what makes close-to-tray work on **Wayland**, where
+`winit::window::Window::set_visible(false)` (Iced's `Mode::Hidden`) is a
+documented **no-op**. Closing to tray destroys the window with
+`window::close(id)`; Restore opens a fresh window via `window::open(settings)`.
+AppState (settings, log, watcher) survives across the window lifecycle.
+
 The tray backend is selected at compile time:
 
 | Platform | Backend | Runtime requirements |
@@ -203,14 +216,14 @@ install where `libayatana-appindicator3` is not present.
 ### Phase 1: Platform bootstrap (`initialize_tray` / `init_tray`)
 
 `initialize_tray()` is idempotent and stores the menu IDs in `TRAY_IDS`. It is
-called from the `iced::application()` init closure when `config.tray.enabled`
-is true **and lazily from `Message::TrayEnabledChanged(true)`**, so turning the
-UI toggle on creates the icon immediately instead of waiting for a restart.
+called from the `iced::daemon()` boot closure when `config.tray.enabled` is
+true **and lazily from `Message::TrayEnabledChanged(true)`**, so turning the UI
+toggle on creates the icon immediately instead of waiting for a restart.
 `main.rs` only knows the backend-agnostic signature `init_tray() ->
 Result<(String, String, String, String), String>`:
 
 ```rust
-iced::application(move || {
+iced::daemon(move || {
     let mut tray_enabled = false;
     let mut initial_log = Vec::new();
     if config.tray.enabled {
@@ -222,9 +235,18 @@ iced::application(move || {
             }
         }
     }
-    AppState { ... }
-})
+    let mut state = AppState { ..., window_id: None };
+    let open = state.open_window();
+    (state, open)
+}, AppState::update, AppState::view)
+    .title(TITLE)
+    .subscription(AppState::subscription)
+    .run()
 ```
+
+`window_settings()` supplies the 750×700 resizable window, embedded icon and
+`exit_on_close_request = false` for both the initial window and windows
+reopened from the tray.
 
 If creation fails, `tray_enabled` stays `false`, the error appears in the
 activity log (not only stderr), and closing the window quits instead of hiding
@@ -286,18 +308,25 @@ A subscription spawns a thread gated by the `StopGuard`/`AtomicBool`:
 `window::Settings::exit_on_close_request` is set to `false`. The
 `window::close_requests()` subscription fires on X button click:
 - `tray_enabled && TRAY_IDS.is_some() && tray_watcher_ok` →
-  `window::set_mode(id, Mode::Hidden)` — hide, don't quit.
-- Otherwise → `window::close(id)` — quit. This covers the toggle being off,
-  tray creation failure, and a missing StatusNotifierWatcher, so the app is
-  never hidden without a way to restore it.
+  `window_id = None` and `window::close(id)` — the window is destroyed and the
+  daemon keeps running in the tray.
+- Otherwise → `iced::exit()` — quit. This covers the toggle being off, tray
+  creation failure, and a missing StatusNotifierWatcher, so the app never
+  disappears without a way to restore it.
 
-If the watcher disappears while the window is hidden, `TrayAction::WatcherOffline`
-sets `tray_watcher_ok = false`, logs the reason, and restores the window
-(`Mode::Windowed`). When the watcher returns, `TrayAction::WatcherOnline` logs
-the registration and close-to-tray works again.
+Restore (`TrayAction::MenuRestore` / `Activate` / middle-click) calls
+`restore_window()`: if a window is open it gains focus; while closed to tray it
+opens a new window with `window::open(window_settings())` and remembers the new
+`window_id`.
 
-The "Quit" tray menu item calls `window::close(id)` directly, which exits
-the app regardless of the setting.
+If the watcher disappears while the window is closed, `TrayAction::WatcherOffline`
+sets `tray_watcher_ok = false`, logs the reason, and calls `restore_window()`
+so the window reopens. When the watcher returns, `TrayAction::WatcherOnline`
+logs the registration and close-to-tray works again.
+
+The "Quit" tray menu item schedules `ExitRequested` after a short delay
+(120 ms) before calling `iced::exit()`, so ksni can send the D-Bus reply to the
+menu `Event('clicked')` call before the process tears down its connection.
 
 ---
 
@@ -483,7 +512,7 @@ release if they differ.
 | **Field validation** | Red error text in GUI on every keystroke; `Start` refuses if errors exist |
 | **Watcher** | Log errors and continue; extraction failure doesn't stop watching |
 | **Sound** | Fail silently — spawn and forget; missing audio system doesn't block the app |
-| **Tray** | Log to stderr + activity log; creation failure leaves the toggle off and closing quits; a missing watcher auto-registers when it appears and restores a hidden window |
+| **Tray** | Log to stderr + activity log; creation failure leaves the toggle off and closing quits; a missing watcher auto-registers when it appears and reopens a closed window |
 
 ---
 
@@ -548,6 +577,9 @@ config.toml.example
 12. **All bundled audio files use WAV** for cross-platform compatibility.
 13. **Archives never write into the destination root.** Extract each archive
     into its own sanitized, collision-safe subfolder.
+14. **For close-to-tray, run as an `iced::daemon`.** Destroy the window on
+    close and recreate it on restore; never rely on `Mode::Hidden` /
+    `set_visible` (a no-op on Wayland).
 
 ### 12.3 Cargo.toml template
 
@@ -597,3 +629,4 @@ strip = true
 - **No installer.**
 - **No GTK or libappindicator runtime dependency on Linux.**
 - **No auto-updater.**
+- **No window-hiding assumption on Wayland** (`Mode::Hidden` is a no-op there; close-to-tray destroys and reopens the window).

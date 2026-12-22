@@ -56,6 +56,7 @@ struct AppState {
     watching: bool,
     tray_enabled: bool,
     tray_watcher_ok: bool,
+    window_id: Option<window::Id>,
 
     log: Vec<String>,
     field_errors: Vec<String>,
@@ -90,6 +91,7 @@ enum Message {
     TrayEnabledChanged(bool),
     TrayEvent(TrayAction),
     WindowCloseRequested(iced::window::Id),
+    ExitRequested,
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +101,9 @@ enum TrayAction {
     MenuToggleWatch,
     MenuDeleteAll,
     MenuQuit,
+    #[cfg(target_os = "linux")]
     WatcherOffline,
+    #[cfg(target_os = "linux")]
     WatcherOnline,
 }
 
@@ -317,6 +321,32 @@ fn initialize_tray() -> Result<(), String> {
     Ok(())
 }
 
+/// Settings used for the initial window and for windows reopened from the tray.
+///
+/// The app runs as an Iced daemon so the window can be closed on every
+/// platform (including Wayland, where `set_visible` is a no-op) while the
+/// process stays alive in the tray.
+fn window_settings() -> iced::window::Settings {
+    iced::window::Settings {
+        size: iced::Size::new(750.0, 700.0),
+        resizable: true,
+        icon: iced::window::icon::from_file_data(include_bytes!("../assets/icon.png"), None).ok(),
+        exit_on_close_request: false,
+        ..Default::default()
+    }
+}
+
+/// Delay exiting just enough for the D-Bus reply to a tray menu `Quit` click
+/// to be sent before the process tears its connection down.
+fn exit_after_tray_reply() -> Task<Message> {
+    Task::perform(
+        async {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        },
+        |_| Message::ExitRequested,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -345,7 +375,7 @@ fn main() -> iced::Result {
 
     rust_i18n::set_locale(&config.locale.language);
 
-    iced::application(
+    iced::daemon(
         move || {
             // System tray — init_tray() handles platform differences:
             // Linux: pure-Rust StatusNotifierItem (ksni) over session D-Bus.
@@ -367,7 +397,7 @@ fn main() -> iced::Result {
             }
 
             let filter_mode = config.filter.mode().unwrap_or(FilterMode::Glob);
-            AppState {
+            let mut state = AppState {
                 exe_dir: exe_dir.clone(),
                 config_path: config_path.clone(),
                 source_dir: config.directories.source.clone(),
@@ -382,22 +412,18 @@ fn main() -> iced::Result {
                 watching: false,
                 tray_enabled,
                 tray_watcher_ok: true,
+                window_id: None,
                 log: initial_log,
                 field_errors: Vec::new(),
-            }
+            };
+            let open = state.open_window();
+            (state, open)
         },
         AppState::update,
         AppState::view,
     )
-    .window(iced::window::Settings {
-        icon: iced::window::icon::from_file_data(include_bytes!("../assets/icon.png"), None).ok(),
-        exit_on_close_request: false,
-        ..Default::default()
-    })
     .title(TITLE)
     .subscription(AppState::subscription)
-    .window_size((750.0, 700.0))
-    .resizable(true)
     .run()
 }
 
@@ -418,6 +444,24 @@ impl AppState {
     fn after_field_edit(&mut self) {
         self.field_errors = validate_fields(self);
         save_config(self);
+    }
+
+    /// Open a new main window and remember its id.
+    fn open_window(&mut self) -> Task<Message> {
+        let (id, task) = iced::window::open(window_settings());
+        self.window_id = Some(id);
+        task.discard()
+    }
+
+    /// Bring the window back: focus it if open, otherwise recreate it.
+    ///
+    /// Closing to the tray destroys the window (Wayland cannot hide windows),
+    /// so restoring means opening a fresh window on every platform.
+    fn restore_window(&mut self) -> Task<Message> {
+        match self.window_id {
+            Some(id) => iced::window::gain_focus(id),
+            None => self.open_window(),
+        }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -559,16 +603,18 @@ impl AppState {
                 let tray_ready =
                     self.tray_enabled && TRAY_IDS.get().is_some() && self.tray_watcher_ok;
                 if tray_ready {
+                    self.window_id = None;
                     self.log.push(tr("log.tray_minimized"));
-                    window::set_mode(id, iced::window::Mode::Hidden)
-                } else {
+                    // Destroy the window instead of hiding it: hiding is a
+                    // no-op on Wayland. The daemon keeps running in the tray.
                     window::close(id)
+                } else {
+                    iced::exit()
                 }
             }
 
             Message::TrayEvent(action) => match action {
-                TrayAction::Click | TrayAction::MenuRestore => iced::window::latest()
-                    .and_then(|id| window::set_mode(id, iced::window::Mode::Windowed)),
+                TrayAction::Click | TrayAction::MenuRestore => self.restore_window(),
                 TrayAction::MenuToggleWatch => {
                     if self.watching {
                         self.watching = false;
@@ -582,21 +628,24 @@ impl AppState {
                     Task::none()
                 }
                 TrayAction::MenuDeleteAll => self.delete_all_files(),
-                TrayAction::MenuQuit => iced::window::latest().and_then(window::close),
+                TrayAction::MenuQuit => exit_after_tray_reply(),
+                #[cfg(target_os = "linux")]
                 TrayAction::WatcherOnline => {
                     self.tray_watcher_ok = true;
                     self.log.push(tr("log.tray_watcher_online"));
                     Task::none()
                 }
+                #[cfg(target_os = "linux")]
                 TrayAction::WatcherOffline => {
                     self.tray_watcher_ok = false;
                     self.log.push(tr("log.tray_watcher_offline"));
-                    // Never leave a hidden window without a tray icon: bring
-                    // it back if the watcher disappeared while minimized.
-                    iced::window::latest()
-                        .and_then(|id| window::set_mode(id, iced::window::Mode::Windowed))
+                    // Never leave a closed-to-tray window without a tray icon:
+                    // bring it back if the watcher disappeared while minimized.
+                    self.restore_window()
                 }
             },
+
+            Message::ExitRequested => iced::exit(),
         }
     }
 
@@ -651,7 +700,7 @@ impl AppState {
         Task::none()
     }
 
-    fn view(&self) -> Element<'_, Message> {
+    fn view(&self, _window: window::Id) -> Element<'_, Message> {
         // State — borrowed &str from the Strs held by AppState.
         let status_str = if self.watching {
             "status.watching"

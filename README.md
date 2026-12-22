@@ -25,8 +25,10 @@ immediately. On Linux the icon is a StatusNotifierItem over the session D-Bus,
 so it works on both X11 and Wayland and needs no extra native libraries; on
 GNOME, install the **AppIndicator and KStatusNotifierItem Support** extension
 (`gnome-shell-extension-appindicator` on Debian/Ubuntu). Closing the window
-only hides it when the tray is actually available; otherwise the activity log
-explains why and the app never hides without a tray icon.
+closes it to the tray — the window is destroyed and recreated when restored,
+which works on X11 and Wayland alike (Wayland does not allow hiding a window).
+If the tray is unavailable, closing exits the app and the activity log
+explains why.
 
 ## Install
 
@@ -35,7 +37,7 @@ explains why and the app never hides without a tray icon.
 1. Download the latest `dicom-watch-v*-linux-x86_64.zip` from the [releases page](../../releases).
 2. Extract to a directory:
    ```bash
-   unzip dicom-watch-v0.10.4-linux-x86_64.zip -d ~/dicom-watch
+   unzip dicom-watch-v0.10.5-linux-x86_64.zip -d ~/dicom-watch
    cd ~/dicom-watch
    ```
 3. (Optional) Install to application menu:
