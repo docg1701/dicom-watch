@@ -44,13 +44,13 @@ scripts/
 build.rs              — Windows: embed .ico into .exe as .rsrc via winres (no-op on Linux)
 assets/
   icon.png            — 256×256 PNG (embedded at compile time via include_bytes!)
-  icon.ico            — Multi-res Windows icon (16/32/48/256)
+  icon.ico            — Multi-res Windows icon (16–256 px)
   alarm.wav           — Notification sound (WAV, cross-platform)
   delete.wav          — Delete-all sound (WAV, cross-platform)
 config.toml.example   — Documented template; user copies to config.toml
 docs/
   architecture.md        — This file
-  fix-plan-v0.10.3.md    — Bugfix investigation, plan and verification
+  fix-plan-vX.Y.Z.md     — Per-release investigation, plan and verification records
   regex-guide.md         — User-facing regex documentation
 ```
 
@@ -475,6 +475,16 @@ renamed into it (`EventKind::Create` and
 finish downloads by renaming a temporary `.crdownload`/`.part` file to `.zip`,
 which surfaces as `RenameMode::To` on Linux inotify and as
 `FILE_ACTION_RENAMED_NEW_NAME` on Windows; both are handled.
+
+A single download can produce both accepted events (for example a `Create` for
+a placeholder or intermediate file followed by `RenameMode::To` for the
+finished archive). After a successful extraction the watcher records the
+archive's path and file identity (length, modification time, and inode on
+Unix) for 60 seconds. Follow-up events for that archive are ignored, so the
+archive is never extracted twice and the app does not log
+`File vanished before processing` after removing the source archive. A later
+download saved at the same path has a different identity and is processed
+normally.
 
 ---
 
