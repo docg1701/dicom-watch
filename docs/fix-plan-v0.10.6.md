@@ -77,12 +77,28 @@ rename sequence produced the exact log line on v0.10.5.
 - [x] Same real-app E2E against the downloaded **v0.10.5** Linux asset
       reproduced the bug: the Activity Log showed `File vanished before
       processing: browser.zip` right after the first `Done.`; v0.10.6 does not.
-- [ ] PR check, master push check, tag `v0.10.6` release creation.
-- [ ] Linux/Windows release zips uploaded and validated.
-- [ ] Downloaded v0.10.6 Linux asset inspected and smoke-checked with the
-      same E2E.
+- [x] PR check, master push check, tag `v0.10.6` release creation.
+      PR run `51397705047` (`check` pass, `release` skipped); master push
+      `51397855290` (`check` pass); tag `v0.10.6` run `51397892588`
+      (`check` + `release` pass).
+- [x] Linux/Windows release zips uploaded and validated (contents, loader
+      dependencies libc/libm, Windows PE32+ with `.rsrc`).
+- [x] Downloaded v0.10.6 Linux asset inspected and smoke-checked with the
+      same Xvfb E2E: `browser/`, `browser (2)/` and `renamed/` extracted with
+      the right payloads; source empty; Activity Log had no
+      `File vanished before processing`.
 
-## 5. Residual notes
+## 5. Release record
+
+| Item | Result |
+|---|---|
+| PR | [#9](https://github.com/docg1701/dicom-watch/pull/9) (squash merge `0ae3d33`) |
+| Tag | `v0.10.6` (lightweight) on `0ae3d33` |
+| Release | <https://github.com/docg1701/dicom-watch/releases/tag/v0.10.6> |
+| Linux asset | `dicom-watch-v0.10.6-linux-x86_64.zip` — 6,719,904 bytes, 8 files; SHA-256 `aa6c00fe13fbf8b35da66bfab751fc427a566f8142a7fd9fbdb65e64e7173ee1` |
+| Windows asset | `dicom-watch-v0.10.6-windows-x86_64.zip` — 5,254,012 bytes, 5 files; `.rsrc` `0x20b48`; SHA-256 `1bdd16fcfcceb6ceb01603f4981427e18adf23aead4fee4f5a5140fdf7e82558` |
+
+## 6. Residual notes
 
 - Duplicate suppression lasts 60 seconds. That covers queued events after even
   a slow extraction (the timer starts after extraction); a new download saved
