@@ -37,7 +37,7 @@ explains why.
 1. Download the latest `dicom-watch-v*-linux-x86_64.zip` from the [releases page](../../releases).
 2. Extract to a directory:
    ```bash
-   unzip dicom-watch-v0.10.5-linux-x86_64.zip -d ~/dicom-watch
+   unzip dicom-watch-v0.10.6-linux-x86_64.zip -d ~/dicom-watch
    cd ~/dicom-watch
    ```
 3. (Optional) Install to application menu:

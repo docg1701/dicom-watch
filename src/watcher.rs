@@ -3,12 +3,13 @@ use chrono::Local;
 use notify::Event;
 use notify::event::{ModifyKind, RenameMode};
 use notify::{EventKind, RecursiveMode, Watcher};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zip::ZipArchive;
 use zip::read::ZipFile;
 
@@ -92,6 +93,12 @@ pub fn start(
             pattern
         ));
 
+        // Browsers can emit several accepted events for one download (for
+        // example Create for a placeholder followed by Rename(To) for the
+        // completed archive). Remember recently processed archives so
+        // follow-up events don't extract twice or report a vanished file.
+        let mut processed: HashMap<PathBuf, ProcessedArchive> = HashMap::new();
+
         // Main loop: receive filesystem events and process.
         while running.load(Ordering::Relaxed) {
             let event = match notify_rx.recv_timeout(Duration::from_millis(500)) {
@@ -124,6 +131,10 @@ pub fn start(
                 continue;
             }
 
+            if already_processed(&mut processed, &path) {
+                continue;
+            }
+
             // Small delay: let the writing process finish.
             thread::sleep(Duration::from_millis(500));
 
@@ -133,6 +144,7 @@ pub fn start(
                 continue;
             }
 
+            let archive_identity = FileIdentity::of(&path);
             log(&format!("New file detected: {}", file_name));
 
             // Extract the zip archive into its own per-exam folder.
@@ -154,6 +166,8 @@ pub fn start(
                     } else {
                         log("Original archive removed.");
                     }
+
+                    remember_processed(&mut processed, &path, archive_identity);
 
                     // Play notification sound.
                     if sound_enabled {
@@ -188,6 +202,76 @@ fn event_path(event: &Event) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+/// How long handled archive paths suppress duplicate/stale filesystem events.
+const PROCESSED_EVENT_TTL: Duration = Duration::from_secs(60);
+
+/// Cheap identity of a file on disk, used to tell a stale event for an
+/// already-handled archive from a new download saved at the same path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl FileIdentity {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            meta.ino()
+        };
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            inode,
+        })
+    }
+}
+
+struct ProcessedArchive {
+    identity: Option<FileIdentity>,
+    at: Instant,
+}
+
+/// Whether a filesystem event for `path` refers to an archive already handled.
+///
+/// - File absent: stale event for the archive we removed after extraction.
+/// - File present with the same identity: duplicate event for the same
+///   archive (e.g. source cleanup failed).
+/// - File present with a different identity: a new download at the same path,
+///   which must be processed normally.
+fn already_processed(processed: &mut HashMap<PathBuf, ProcessedArchive>, path: &Path) -> bool {
+    processed.retain(|_, entry| entry.at.elapsed() < PROCESSED_EVENT_TTL);
+    let Some(entry) = processed.get(path) else {
+        return false;
+    };
+    match FileIdentity::of(path) {
+        Some(current) if Some(current) != entry.identity => {
+            processed.remove(path);
+            false
+        }
+        _ => true,
+    }
+}
+
+fn remember_processed(
+    processed: &mut HashMap<PathBuf, ProcessedArchive>,
+    path: &Path,
+    identity: Option<FileIdentity>,
+) {
+    processed.insert(
+        path.to_path_buf(),
+        ProcessedArchive {
+            identity,
+            at: Instant::now(),
+        },
+    );
 }
 
 /// Result of extracting a single exam archive into its own folder.
@@ -707,5 +791,132 @@ mod tests {
         let error = extract_zip(&unsafe_only, &dest).expect_err("unsafe-only archive should fail");
         assert!(error.contains("no extractable files"), "error: {}", error);
         assert!(fs::read_dir(&dest).expect("read dest").next().is_none());
+    }
+
+    fn wait_for_log(
+        rx: &mut iced::futures::channel::mpsc::UnboundedReceiver<String>,
+        needle: &str,
+        timeout: Duration,
+    ) -> Vec<String> {
+        let deadline = Instant::now() + timeout;
+        let mut lines = Vec::new();
+        while Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(line) => {
+                    let found = line.contains(needle);
+                    lines.push(line);
+                    if found {
+                        return lines;
+                    }
+                }
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        panic!("timed out waiting for log containing {needle:?}; got: {lines:#?}");
+    }
+
+    #[test]
+    fn test_already_processed_skips_stale_event_after_removal() {
+        let temp = TempDir::new("processed-removed");
+        let path = temp.path().join("browser.zip");
+        write_zip(&path, &[("IMG.dcm", b"data")]);
+        let mut processed = HashMap::new();
+        remember_processed(&mut processed, &path, FileIdentity::of(&path));
+        fs::remove_file(&path).expect("remove archived source");
+
+        assert!(already_processed(&mut processed, &path));
+    }
+
+    #[test]
+    fn test_already_processed_skips_duplicate_while_archive_remains() {
+        let temp = TempDir::new("processed-present");
+        let path = temp.path().join("browser.zip");
+        write_zip(&path, &[("IMG.dcm", b"data")]);
+        let mut processed = HashMap::new();
+        remember_processed(&mut processed, &path, FileIdentity::of(&path));
+
+        assert!(already_processed(&mut processed, &path));
+    }
+
+    #[test]
+    fn test_already_processed_accepts_new_download_at_same_path() {
+        let temp = TempDir::new("processed-new");
+        let path = temp.path().join("browser.zip");
+        write_zip(&path, &[("IMG.dcm", b"first")]);
+        let mut processed = HashMap::new();
+        remember_processed(&mut processed, &path, FileIdentity::of(&path));
+
+        fs::remove_file(&path).expect("remove first download");
+        write_zip(
+            &path,
+            &[("IMG.dcm", b"second-download-with-different-length")],
+        );
+
+        assert!(!already_processed(&mut processed, &path));
+        assert!(!processed.contains_key(&path));
+    }
+
+    #[test]
+    fn test_watcher_ignores_duplicate_events_for_one_download() {
+        let temp = TempDir::new("duplicate-events");
+        let source = temp.path().join("source");
+        let dest = temp.path().join("dest");
+        fs::create_dir_all(&source).expect("create source dir");
+        let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
+        let running = Arc::new(AtomicBool::new(true));
+        start(
+            source.clone(),
+            dest.clone(),
+            FilterMode::Glob,
+            "*.zip".to_string(),
+            false,
+            PathBuf::from("unused.wav"),
+            tx,
+            running.clone(),
+        );
+        let mut logs = wait_for_log(&mut rx, "Watching", Duration::from_secs(5));
+
+        // Browser-style download: Create for a placeholder followed by
+        // Rename(To) for the completed archive, both for `browser.zip`.
+        let target = source.join("browser.zip");
+        fs::write(&target, b"").expect("create placeholder");
+        thread::sleep(Duration::from_millis(50));
+        let part = source.join(".part");
+        write_zip(&part, &[("IMG.dcm", b"first download")]);
+        fs::rename(&part, &target).expect("rename over placeholder");
+
+        logs.extend(wait_for_log(&mut rx, "Done.", Duration::from_secs(8)));
+        // Let the follow-up duplicate event arrive; old code logged "vanished".
+        thread::sleep(Duration::from_millis(900));
+        assert_eq!(
+            fs::read(dest.join("browser/IMG.dcm")).expect("read first exam"),
+            b"first download"
+        );
+        assert!(!dest.join("browser (2)").exists());
+
+        // A later download at the same path must not be suppressed.
+        write_zip(&target, &[("IMG.dcm", b"second download")]);
+        logs.extend(wait_for_log(&mut rx, "Done.", Duration::from_secs(8)));
+        thread::sleep(Duration::from_millis(900));
+
+        running.store(false, Ordering::Relaxed);
+        logs.extend(wait_for_log(
+            &mut rx,
+            "Watcher stopped.",
+            Duration::from_secs(5),
+        ));
+        while let Ok(line) = rx.try_recv() {
+            logs.push(line);
+        }
+
+        assert!(
+            !logs.iter().any(|line| line.contains("File vanished")),
+            "unexpected vanished-file log:\n{}",
+            logs.join("\n")
+        );
+        assert_eq!(
+            fs::read(dest.join("browser (2)/IMG.dcm")).expect("read second exam"),
+            b"second download"
+        );
     }
 }
